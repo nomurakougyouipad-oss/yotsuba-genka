@@ -125,6 +125,11 @@ input:disabled,select:disabled{opacity:.8}
 .bar-in .left.good b{color:var(--good)} .bar-in .left.warn b{color:var(--warn)} .bar-in .left.bad b{color:var(--bad)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:90px;background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:10px;font-size:.92rem;opacity:0;pointer-events:none;transition:opacity .2s;z-index:6}
 .toast.show{opacity:1}
+.toast.act{pointer-events:auto;white-space:nowrap;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px}
+.toast.act button{background:#fbbf24;color:#1c2328;border:0;padding:8px 14px;font-size:.95rem}
+.trash{gap:10px}
+.trash-item{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
+.trash-btns{display:flex;gap:8px;flex-wrap:wrap}
 [hidden]{display:none !important}
 
 /* 一覧の行（スマホ：名前と%が上、数字が下） */
@@ -235,7 +240,9 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     ver:{}, timers:{}, chains:{},
     custom:{presets:[], units:[]},  // 自分で足した項目・単位（全員で共有）
     form:false,             // 「項目を登録」を開いているか
-    newUnitRow:null         // 新しい単位を入れている行
+    newUnitRow:null,        // 新しい単位を入れている行
+    showTrash:false,        // ゴミ箱を開いているか
+    purgeAsk:null           // 「本当に消す？」を出している工事
   };
   const SKEY = "genka-settings-local-v1";
   const allPresets = () => PRESETS.concat(S.custom.presets);
@@ -296,12 +303,24 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
       return false;
     }
   }
-  async function remove(id){
+  // 消す＝ゴミ箱へ（deletedAt をつけるだけ。あとで戻せる）
+  function remove(id){
+    const k = S.map.get(id); if(!k) return;
+    k.deletedAt = Date.now(); touch(id); flush(id);
+  }
+  function restore(id){
+    const k = S.map.get(id); if(!k) return;
+    delete k.deletedAt; touch(id); flush(id);
+  }
+  // 完全に消す（もう戻せない）
+  async function purge(id){
     S.map.delete(id); S.dirty.delete(id); clearTimeout(S.timers[id]);
     if(S.mode === "local"){ saveLocal(); return; }
     try{ await S.F.deleteDoc(S.F.doc(S.db, "koji", id)); }
     catch(e){ toast("消せませんでした"); }
   }
+  const isDel = k => !!(k && k.deletedAt);
+  const ymd = t => { const d = new Date(t); return `${d.getMonth()+1}月${d.getDate()}日`; };
   function saveLocal(){
     try{ localStorage.setItem(LKEY, JSON.stringify([...S.map.entries()])); }catch(e){}
   }
@@ -335,14 +354,16 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
 
   function render(){
     const id = openId();
-    if(id && S.map.has(id)) renderDetail(id);
+    if(id && S.map.has(id) && !isDel(S.map.get(id))) renderDetail(id);
     else if(id && !S.loaded) { app.innerHTML = `<div class="card"><p class="note">読みこみ中です…</p></div>`; bar.hidden = true; }
     else { if(id) history.replaceState(null,"",location.pathname + location.search); renderList(); }
   }
 
   function renderList(){
     bar.hidden = true;
-    const list = [...S.map.entries()].sort((a,b)=>(b[1].updatedAt||0)-(a[1].updatedAt||0));
+    const all = [...S.map.entries()];
+    const list = all.filter(([,k]) => !isDel(k)).sort((a,b)=>(b[1].updatedAt||0)-(a[1].updatedAt||0));
+    const trash = all.filter(([,k]) => isDel(k)).sort((a,b)=>(b[1].deletedAt||0)-(a[1].deletedAt||0));
     let tot = {sales:0,cost:0};
     list.forEach(([,k])=>{ const r = result(k); tot.sales += r.sales; tot.cost += r.cost; });
     const totRate = tot.sales > 0 ? (tot.sales - tot.cost)/tot.sales*100 : null;
@@ -380,7 +401,26 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     app.innerHTML = `<div class="head">
         <h1>原価かんたん計算</h1>
         <button class="primary" type="button" id="new" ${S.readonly || S.mode==="loading" ? "disabled" : ""}>＋ 新しい工事</button>
-      </div>${status}${body}`;
+      </div>${status}${body}${trashHTML(trash)}`;
+  }
+
+  // ゴミ箱（消した工事）
+  function trashHTML(trash){
+    if(!trash.length){ S.showTrash = false; return ""; }
+    const btn = `<button class="ghost" type="button" id="trash-toggle" aria-expanded="${S.showTrash}">🗑 ゴミ箱（消した工事 ${trash.length}件）${S.showTrash ? "▲" : "▼"}</button>`;
+    if(!S.showTrash) return `<div>${btn}</div>`;
+    return `<div class="card trash">${btn}
+      <p class="note" style="margin:0">「戻す」を押すと、一覧にもどります。</p>
+      ${trash.map(([id,k])=>`<div class="trash-item">
+        <div><b>${esc(k.name || "（名前なし）")}</b><div class="note">${ymd(k.deletedAt)}に消しました</div></div>
+        <div class="trash-btns">
+          ${S.readonly ? "" : `<button class="primary" type="button" data-restore="${esc(id)}">戻す</button>
+          ${S.purgeAsk === id
+            ? `<button class="danger" type="button" data-purge="${esc(id)}">本当に消す</button><button type="button" data-purgeno="1">やめる</button>`
+            : `<button class="danger ghost" type="button" data-purgeask="${esc(id)}">完全に消す</button>`}`}
+        </div>
+      </div>`).join("")}
+    </div>`;
   }
 
   function rowHTML(r,i,ro){
@@ -455,8 +495,8 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
       <div class="card c-result" id="sideres"></div>
       <div class="foot">
         <button type="button" id="copy">結果をコピー</button>
-        ${ro ? "" : `<div class="confirm" id="confirm"><span>この工事を消しますか？</span>
-            <button class="danger" type="button" id="yes">消す</button><button type="button" id="no">やめる</button></div>
+        ${ro ? "" : `<div class="confirm" id="confirm"><span>ゴミ箱に入れますか？（あとで戻せます）</span>
+            <button class="danger" type="button" id="yes">ゴミ箱へ</button><button type="button" id="no">やめる</button></div>
           <button class="danger ghost" type="button" id="delkoji">この工事を消す</button>`}
       </div>
       </aside>
@@ -496,6 +536,11 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
       return;
     }
     if(t.id === "back"){ if(id && S.dirty.has(id)) flush(id); location.hash = ""; return; }
+    if(t.id === "trash-toggle"){ S.showTrash = !S.showTrash; S.purgeAsk = null; renderList(); return; }
+    if(t.dataset.restore){ restore(t.dataset.restore); S.purgeAsk = null; renderList(); toast("戻しました"); return; }
+    if(t.dataset.purgeask){ S.purgeAsk = t.dataset.purgeask; renderList(); return; }
+    if(t.dataset.purgeno){ S.purgeAsk = null; renderList(); return; }
+    if(t.dataset.purge){ purge(t.dataset.purge); S.purgeAsk = null; renderList(); toast("完全に消しました"); return; }
     if(!id || !S.map.has(id)) return;
     const k = S.map.get(id);
     if(t.id === "openreg"){ S.form = !S.form; renderDetail(id); if(S.form){ const el = document.getElementById("reg-n"); if(el) el.focus(); } return; }
@@ -539,7 +584,11 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     if(t.dataset.del !== undefined){ k.rows.splice(+t.dataset.del,1); touch(id); renderDetail(id); return; }
     if(t.id === "delkoji"){ document.getElementById("confirm").classList.add("show"); t.hidden = true; return; }
     if(t.id === "no"){ document.getElementById("confirm").classList.remove("show"); document.getElementById("delkoji").hidden = false; return; }
-    if(t.id === "yes"){ remove(id); location.hash = ""; toast("消しました"); return; }
+    if(t.id === "yes"){
+      remove(id); location.hash = "";
+      toast("ゴミ箱に入れました", {label:"元に戻す", fn:()=>{ restore(id); location.hash = "k-" + id; }});
+      return;
+    }
     if(t.id === "copy"){ copyText(k); return; }
   });
 
@@ -606,7 +655,18 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
   }
 
   let tm;
-  function toast(m){ const el = document.getElementById("toast"); el.textContent = m; el.classList.add("show"); clearTimeout(tm); tm = setTimeout(()=>el.classList.remove("show"), 2800); }
+  // act があるときは「元に戻す」などのボタンつきで少し長く出す
+  function toast(m, act){
+    const el = document.getElementById("toast");
+    el.textContent = m; el.classList.toggle("act", !!act);
+    if(act){
+      const b = document.createElement("button"); b.type = "button"; b.textContent = act.label;
+      b.addEventListener("click", () => { el.classList.remove("show","act"); act.fn(); });
+      el.append(" ", b);
+    }
+    el.classList.add("show"); clearTimeout(tm);
+    tm = setTimeout(()=>el.classList.remove("show","act"), act ? 8000 : 2800);
+  }
 
   window.addEventListener("hashchange", () => { S.form = false; S.newUnitRow = null; window.scrollTo(0,0); render(); });
   window.addEventListener("pagehide", () => { S.dirty.forEach(id => flush(id)); });
