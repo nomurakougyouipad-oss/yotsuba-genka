@@ -66,7 +66,7 @@ input:disabled,select:disabled{opacity:.8}
 .head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .all{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
 .all div{display:grid}
-.all b{font-size:1.05rem}
+.all b{font-size:clamp(.82rem,3.9vw,1.05rem);white-space:nowrap}
 .list{display:grid;gap:10px}
 .koji{background:var(--card);border-radius:14px;padding:14px 16px;display:grid;gap:8px;border:1px solid var(--line);cursor:pointer;text-align:left;width:100%;font-weight:400}
 .koji-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
@@ -80,6 +80,16 @@ input:disabled,select:disabled{opacity:.8}
 .pill.bad{background:var(--bad-bg);color:var(--bad)}
 .pill.none{background:var(--line);color:var(--sub)}
 .empty{text-align:center;padding:32px 16px;color:var(--sub)}
+.folders{display:grid;gap:10px}
+.folder{display:grid;gap:8px}
+.folder-head{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
+.folder.open .folder-head{border-color:var(--accent);background:var(--accent-soft)}
+.f-icon{font-size:1.3rem}
+.f-name{font-weight:700;font-size:1.1rem;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.f-sub{font-weight:500}
+.f-arrow{color:var(--accent);font-size:.9rem}
+.tanto-row{display:flex;align-items:center;gap:8px;font-weight:700;font-size:.95rem}
+.tanto-row input{flex:1}
 
 /* 工事の中身 */
 .name-in{font-size:1.2rem;font-weight:700;width:100%}
@@ -135,7 +145,8 @@ input:disabled,select:disabled{opacity:.8}
 /* 一覧の行（スマホ：名前と%が上、数字が下） */
 .koji{grid-template-areas:"name pill" "nums nums";grid-template-columns:1fr auto;align-items:start}
 .k-name{grid-area:name}
-.koji .pill{grid-area:pill}
+.koji .k-side{grid-area:pill;display:grid;justify-items:end;gap:4px}
+.k-date{font-size:.78rem;white-space:nowrap}
 .koji-nums{grid-area:nums}
 .list-head{display:none}
 
@@ -156,7 +167,7 @@ input:disabled,select:disabled{opacity:.8}
   .list{gap:0;background:var(--card);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
   .list-head,.koji{display:grid;grid-template-columns:minmax(220px,2fr) repeat(3,minmax(120px,1fr)) 130px;grid-template-areas:none;gap:12px;align-items:center;padding:12px 20px}
   .k-name{grid-area:auto;grid-column:1;grid-row:1}
-  .koji .pill{grid-area:auto;grid-column:5;grid-row:1}
+  .koji .k-side{grid-area:auto;grid-column:5;grid-row:1;justify-items:center}
   .list-head{font-size:.85rem;color:var(--sub);font-weight:700;background:var(--accent-soft)}
   .list-head span:not(:first-child){text-align:right}
   .list-head span:last-child{text-align:center}
@@ -165,7 +176,6 @@ input:disabled,select:disabled{opacity:.8}
   .koji-nums{display:contents}
   .koji-nums span{text-align:right;font-size:1rem}
   .koji-nums small{display:none}
-  .koji .pill{justify-self:center}
   .all{grid-template-columns:repeat(3,1fr)}
   .all b{font-size:1.3rem}
 
@@ -321,6 +331,8 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
   }
   const isDel = k => !!(k && k.deletedAt);
   const ymd = t => { const d = new Date(t); return `${d.getMonth()+1}月${d.getDate()}日`; };
+  // 編集した日時（今年なら「12月2日 14:05」、ちがう年なら「2025年12月2日 14:05」）
+  const editDay = t => { const d = new Date(t); return (d.getFullYear() === new Date().getFullYear() ? "" : d.getFullYear() + "年") + ymd(t) + " " + d.getHours() + ":" + String(d.getMinutes()).padStart(2,"0"); };
   function saveLocal(){
     try{ localStorage.setItem(LKEY, JSON.stringify([...S.map.entries()])); }catch(e){}
   }
@@ -359,10 +371,62 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     else { if(id) history.replaceState(null,"",location.pathname + location.search); renderList(); }
   }
 
+  // 名前順（数字は数の大きさで、名前なしは最後）
+  const coll = new Intl.Collator("ja", {numeric:true, sensitivity:"base"});
+  function byName(a,b){
+    const x = (a.name||"").trim(), y = (b.name||"").trim();
+    if(!x !== !y) return x ? -1 : 1;
+    return coll.compare(x, y);
+  }
+  const tantoOf = k => (k.tanto || "").trim();
+  const NOTANTO = "担当者なし";
+  const FKEY = "genka-open-folders-v1";
+  try{ S.open = new Set(JSON.parse(localStorage.getItem(FKEY) || "[]")); }catch(e){ S.open = new Set(); }
+  const saveOpen = () => { try{ localStorage.setItem(FKEY, JSON.stringify([...S.open])); }catch(e){} };
+
+  function kojiRow([id,k]){
+    const r = result(k), lv = level(r.rate);
+    return `<button class="koji" type="button" data-open="${esc(id)}">
+      <div class="k-name"><div class="koji-name">${esc(k.name || "（名前なし）")}</div>${k.memo ? `<div class="note">${esc(k.memo)}</div>` : ""}</div>
+      <div class="k-side">
+        <span class="pill ${lv}">${r.rate === null ? "売上なし" : "残り " + pct(r.rate)}</span>
+        ${k.updatedAt ? `<small class="k-date note">${editDay(k.updatedAt)} 編集</small>` : ""}
+      </div>
+      <div class="koji-nums num">
+        <span><small>売上</small>${yen(r.sales)}</span>
+        <span><small>原価</small>${yen(r.cost)}</span>
+        <span><small>残り</small>${yen(r.left)}</span>
+      </div>
+    </button>`;
+  }
+  // 担当者ごとのフォルダ（担当者の名前順、「担当者なし」は最後）
+  function folders(list){
+    const g = new Map();
+    list.forEach(e => { const t = tantoOf(e[1]) || NOTANTO; if(!g.has(t)) g.set(t, []); g.get(t).push(e); });
+    const names = [...g.keys()].sort((a,b) => a === NOTANTO ? 1 : b === NOTANTO ? -1 : coll.compare(a,b));
+    const one = names.length === 1;
+    return `<div class="folders">${names.map(t => {
+      const items = g.get(t), open = one || S.open.has(t);
+      let sa = 0, co = 0; items.forEach(([,k]) => { const r = result(k); sa += r.sales; co += r.cost; });
+      const rate = sa > 0 ? (sa - co) / sa * 100 : null;
+      return `<section class="folder${open ? " open" : ""}">
+        <button class="folder-head" type="button" data-folder="${esc(t)}" aria-expanded="${open}">
+          <span class="f-icon" aria-hidden="true">${open ? "📂" : "📁"}</span>
+          <span class="f-name">${esc(t)}</span>
+          <span class="f-sub note num">${items.length}件・残り ${pct(rate)}</span>
+          <span class="f-arrow" aria-hidden="true">${open ? "▲" : "▼"}</span>
+        </button>
+        ${open ? `<div class="list">
+          <div class="list-head" aria-hidden="true"><span>工事名</span><span>売上</span><span>原価</span><span>残り</span><span>残り%</span></div>
+          ${items.map(kojiRow).join("")}</div>` : ""}
+      </section>`;
+    }).join("")}</div>`;
+  }
+
   function renderList(){
     bar.hidden = true;
     const all = [...S.map.entries()];
-    const list = all.filter(([,k]) => !isDel(k)).sort((a,b)=>(b[1].updatedAt||0)-(a[1].updatedAt||0));
+    const list = all.filter(([,k]) => !isDel(k)).sort((a,b)=>byName(a[1],b[1]));
     const trash = all.filter(([,k]) => isDel(k)).sort((a,b)=>(b[1].deletedAt||0)-(a[1].deletedAt||0));
     let tot = {sales:0,cost:0};
     list.forEach(([,k])=>{ const r = result(k); tot.sales += r.sales; tot.cost += r.cost; });
@@ -384,19 +448,7 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
           <div><small class="note">ぜんぶの原価</small><b class="num">${yen(tot.cost)}</b></div>
           <div><small class="note">残り</small><b class="num">${pct(totRate)}</b></div>
         </div>
-        <div class="list">
-          <div class="list-head" aria-hidden="true"><span>工事名</span><span>売上</span><span>原価</span><span>残り</span><span>残り%</span></div>
-          ${list.map(([id,k])=>{
-          const r = result(k), lv = level(r.rate);
-          return `<button class="koji" type="button" data-open="${esc(id)}">
-            <div class="k-name"><div class="koji-name">${esc(k.name || "（名前なし）")}</div>${k.memo ? `<div class="note">${esc(k.memo)}</div>` : ""}</div>
-            <span class="pill ${lv}">${r.rate === null ? "売上なし" : "残り " + pct(r.rate)}</span>
-            <div class="koji-nums num">
-              <span><small>売上</small>${yen(r.sales)}</span>
-              <span><small>原価</small>${yen(r.cost)}</span>
-              <span><small>残り</small>${yen(r.left)}</span>
-            </div>
-          </button>`;}).join("")}</div>`;
+        ${folders(list)}`;
     }
     app.innerHTML = `<div class="head">
         <h1>原価かんたん計算</h1>
@@ -471,6 +523,8 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
       <div class="main">
       <div class="card c-name">
         <input class="name-in" id="name" value="${esc(k.name)}" placeholder="工事名" aria-label="工事名" ${dis}>
+        <label class="tanto-row"><span>担当者</span><input id="tanto" list="tanto-list" maxlength="30" value="${esc(k.tanto)}" placeholder="例：田中" aria-label="担当者" ${dis}></label>
+        <datalist id="tanto-list">${[...new Set([...S.map.values()].filter(x=>!isDel(x)).map(tantoOf).filter(Boolean))].sort((a,b)=>coll.compare(a,b)).map(t=>`<option value="${esc(t)}">`).join("")}</datalist>
         <input class="memo-in" id="memo" value="${esc(k.memo)}" placeholder="メモ（注番・期間など）" aria-label="メモ" ${dis}>
       </div>
       <div class="card c-cost">
@@ -529,13 +583,21 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     if(t.dataset.open){ location.hash = "k-" + t.dataset.open; return; }
     if(t.id === "new"){
       const nid = newId(), now = Date.now();
-      S.map.set(nid, {name:"", memo:"", sales:0, rows:[], createdAt:now, updatedAt:now, cost:0});
+      const openF = [...document.querySelectorAll(".folder.open .folder-head")].map(b => b.dataset.folder).filter(f => f !== NOTANTO);
+      S.map.set(nid, {name:"", memo:"", tanto: openF.length === 1 ? openF[0] : "", sales:0, rows:[], createdAt:now, updatedAt:now, cost:0});
       touch(nid); flush(nid);
       location.hash = "k-" + nid;
       setTimeout(()=>{ const el = document.getElementById("name"); if(el) el.focus(); }, 30);
       return;
     }
-    if(t.id === "back"){ if(id && S.dirty.has(id)) flush(id); location.hash = ""; return; }
+    if(t.id === "back"){
+      if(id && S.dirty.has(id)) flush(id);
+      const kk = id && S.map.get(id); if(kk){ S.open.add(tantoOf(kk) || NOTANTO); saveOpen(); }
+      location.hash = ""; return;
+    }
+    if(t.dataset.folder !== undefined){
+      const f = t.dataset.folder; S.open.has(f) ? S.open.delete(f) : S.open.add(f); saveOpen(); renderList(); return;
+    }
     if(t.id === "trash-toggle"){ S.showTrash = !S.showTrash; S.purgeAsk = null; renderList(); return; }
     if(t.dataset.restore){ restore(t.dataset.restore); S.purgeAsk = null; renderList(); toast("戻しました"); return; }
     if(t.dataset.purgeask){ S.purgeAsk = t.dataset.purgeask; renderList(); return; }
@@ -597,6 +659,7 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
     const k = S.map.get(id), t = e.target;
     if(t.id === "name") k.name = t.value;
     else if(t.id === "memo") k.memo = t.value;
+    else if(t.id === "tanto") k.tanto = t.value;
     else if(t.id === "sales") k.sales = n(t.value);
     else {
       const row = t.closest("[data-i]"); if(!row || !t.dataset.f) return;
@@ -647,7 +710,7 @@ import { firebaseConfig, FIREBASE_SDK_VERSION } from "./firebase-config.js";
 
   async function copyText(k){
     const r = result(k);
-    const lines = [`【原価】${k.name || ""}${k.memo ? "（" + k.memo + "）" : ""}`, `売上 ${yen(r.sales)}`, `原価 ${yen(r.cost)}`];
+    const lines = [`【原価】${k.name || ""}${k.memo ? "（" + k.memo + "）" : ""}`].concat(tantoOf(k) ? [`担当 ${tantoOf(k)}`] : []).concat([`売上 ${yen(r.sales)}`, `原価 ${yen(r.cost)}`]);
     (k.rows||[]).forEach(x => lines.push(`　・${x.n || "（名前なし）"}　${n(x.p).toLocaleString("ja-JP")}円×${n(x.q)}${x.u||""}　${yen(rowAmt(x))}`));
     lines.push(`残り ${yen(r.left)}（${pct(r.rate)}）`);
     try{ await navigator.clipboard.writeText(lines.join("\n")); toast("コピーしました。LINEやメールに貼れます"); }
