@@ -17,10 +17,11 @@ service cloud.firestore {
       return !(k in d) || d[k] is number;
     }
     function validKoji(d) {
-      return d.keys().hasOnly(['name', 'memo', 'sales', 'cost', 'rows', 'createdAt', 'updatedAt', 'deletedAt'])
+      return d.keys().hasOnly(['name', 'memo', 'sales', 'cost', 'rows', 'createdAt', 'updatedAt', 'deletedAt', 'tanto'])
         && d.keys().hasAll(['name', 'sales', 'rows', 'updatedAt'])
         && d.name is string && d.name.size() <= 100
         && optStr(d, 'memo', 200)
+        && optStr(d, 'tanto', 30)
         && d.sales is number
         && optNum(d, 'cost')
         && d.rows is list && d.rows.size() <= 300
